@@ -1,0 +1,402 @@
+-- Guard clause to prevent duplicate execution instances
+if _G.XenoLeahBryDynamicPinkLoaded then return end
+_G.XenoLeahBryDynamicPinkLoaded = true
+
+-- Services
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+-- Configuration Matrices
+local FlameConfig = {
+    MasterLock = true,
+    LockActive = false,
+    ActivationType = "Hold",
+    Smoothness = 0.71,
+    Prediction = 0.250,
+    LeftOffset = 2.34,
+    UpOffset = -10.53,
+    HitPart = "HumanoidRootPart",
+    -- Pre-configured to Mouse Button 4 (Side Mouse Button). Change to MouseButton5 if preferred!
+    MouseLockKey = Enum.UserInputType.MouseButton4, 
+}
+
+local AntiConfig = {
+    EnabledY = false,
+    EnabledX = false,
+    AmountY = -100,
+    AmountX = -100,
+}
+
+local ResolverConfig = {
+    Enabled = true,
+}
+
+-- Keybind Configuration
+getgenv().MenuToggleKey = Enum.KeyCode.Insert -- Default menu visibility toggle bind
+
+local trackingTarget = nil
+local uiVisible = true
+local isBinding = false
+local resolverConnection = nil
+
+-- Target acquisition scanner with KO / Dead Body protection check
+local function getClosestPlayerToMouse()
+    local closestPlayer = nil
+    local shortestDistance = math.huge
+    local mousePos = UserInputService:GetMouseLocation()
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character then
+            local targetPart = player.Character:FindFirstChild(FlameConfig.HitPart)
+            local humanoid = player.Character:FindFirstChildOfClass("Humanoid")
+            
+            -- INTEGRATED KO CHECK: Scans the target's BodyEffects folder
+            local bodyEffects = player.Character:FindFirstChild("BodyEffects")
+            local isKO = bodyEffects and (bodyEffects:FindFirstChild("KO") and bodyEffects.KO.Value == true)
+            local isDead = bodyEffects and (bodyEffects:FindFirstChild("Dead") and bodyEffects.Dead.Value == true)
+
+            -- Completely bypasses players that are dead or knocked out
+            if targetPart and humanoid and humanoid.Health > 0 and not isKO and not isDead then
+                local screenPos, onScreen = Camera:WorldToViewportPoint(targetPart.Position)
+                
+                if onScreen then
+                    local targetDistance = (mousePos - Vector2.new(screenPos.X, screenPos.Y)).Magnitude
+                    if targetDistance < shortestDistance then
+                        closestPlayer = player
+                        shortestDistance = targetDistance
+                    end
+                end
+            end
+        end
+    end
+    return closestPlayer
+end
+
+-- ==================== INTEGRATED RESOLVER BACKEND LOGIC ====================
+local function startResolver()
+    if resolverConnection then return end
+    resolverConnection = RunService.Heartbeat:Connect(function()
+        if not ResolverConfig.Enabled then return end
+        pcall(function()
+            for _, v in pairs(Players:GetChildren()) do
+                if v ~= LocalPlayer and v.Character and v.Character:FindFirstChild("HumanoidRootPart") then
+                    local hrp = v.Character.HumanoidRootPart
+                    local velocity = hrp.Velocity
+                    
+                    if velocity.Magnitude > 50 or math.abs(velocity.Y) > 30 then
+                        hrp.Velocity = Vector3.new(0, 0, 0)
+                        hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                    else
+                        hrp.Velocity = Vector3.new(velocity.X, 0, velocity.Z)
+                        hrp.AssemblyLinearVelocity = Vector3.new(velocity.X, 0, velocity.Z)
+                    end
+                end
+            end
+        end)
+    end)
+end
+startResolver()
+
+-- ==================== CORE SCRIPT ENGINE RUNNERS ====================
+-- FIXED: Replaced unsafe mousemoverel commands with clean Camera CFrame tracking vectors
+RunService.RenderStepped:Connect(function()
+    if trackingTarget and trackingTarget.Character then
+        local flameTargetPart = trackingTarget.Character:FindFirstChild(FlameConfig.HitPart)
+        local humanoid = trackingTarget.Character:FindFirstChildOfClass("Humanoid")
+        
+        -- Real-time validation: Instantly drops tracking lock if target gets KO'd mid-fight
+        local bodyEffects = trackingTarget.Character:FindFirstChild("BodyEffects")
+        local isKO = bodyEffects and (bodyEffects:FindFirstChild("KO") and bodyEffects.KO.Value == true)
+        
+        if not flameTargetPart or (humanoid and humanoid.Health <= 0) or isKO then
+            FlameConfig.LockActive = false
+            trackingTarget = nil
+            return
+        end
+        
+        if FlameConfig.MasterLock and FlameConfig.LockActive and flameTargetPart.Parent then
+            local tPos = flameTargetPart.Position + (flameTargetPart.Velocity * FlameConfig.Prediction)
+            local offset = (Camera.CFrame.RightVector * FlameConfig.LeftOffset) + Vector3.new(0, FlameConfig.UpOffset, 0)
+            
+            -- Smooth CFrame Matrix Interpolation Math
+            local targetCFrame = CFrame.new(Camera.CFrame.Position, tPos + offset)
+            Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, (1 - FlameConfig.Smoothness))
+        end
+    end
+end)
+
+-- LOCAL CHARACTER ANTI-LOCK DESYNC NET LOOP
+RunService.Heartbeat:Connect(function()
+    local character = LocalPlayer.Character
+    local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+    
+    if rootPart and (AntiConfig.EnabledX or AntiConfig.EnabledY) then
+        local originalVelocity = rootPart.Velocity
+        local customX = AntiConfig.EnabledX and AntiConfig.AmountX or originalVelocity.X
+        local customY = AntiConfig.EnabledY and AntiConfig.AmountY or originalVelocity.Y
+        
+        rootPart.Velocity = Vector3.new(customX, customY, originalVelocity.Z)
+        RunService.RenderStepped:Wait()
+        rootPart.Velocity = originalVelocity
+    end
+end)
+
+-- Multi-Input Mapping Helper (Supports both KeyCode and MouseButton input channels)
+local function isLockInput(input)
+    local trigger = FlameConfig.MouseLockKey
+    if typeof(trigger) == "EnumItem" then
+        if trigger.Name:find("MouseButton") then
+            return input.UserInputType == trigger
+        else
+            return input.KeyCode == trigger
+        end
+    end
+    return false
+end
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if isLockInput(input) and FlameConfig.MasterLock then
+        local potentialTarget = getClosestPlayerToMouse()
+        if potentialTarget then
+            trackingTarget = potentialTarget
+            FlameConfig.LockActive = true
+        end
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if isLockInput(input) then
+        FlameConfig.LockActive = false
+        trackingTarget = nil
+    end
+end)
+
+-- ==================== SCREEN HUD INTERFACE FRAME ====================
+local ScreenGui = Instance.new("ScreenGui", LocalPlayer:WaitForChild("PlayerGui"))
+ScreenGui.Name = "LeahBryPinkDynamicUI"
+ScreenGui.ResetOnSpawn = false
+
+local BG_COLOR = Color3.fromRGB(18, 18, 24)
+local HEADER_COLOR = Color3.fromRGB(24, 24, 32)
+local PINK_ACCENT = Color3.fromRGB(255, 105, 180)
+local TEXT_COLOR = Color3.fromRGB(255, 255, 255)
+local SUB_TEXT = Color3.fromRGB(200, 180, 195)
+
+local BaseFrame = Instance.new("Frame", ScreenGui)
+BaseFrame.Size = UDim2.new(0, 520, 0, 340)
+BaseFrame.Position = UDim2.new(0.5, -260, 0.5, -170)
+BaseFrame.BackgroundColor3 = BG_COLOR
+BaseFrame.Active = true
+BaseFrame.Draggable = true
+Instance.new("UICorner", BaseFrame).CornerRadius = UDim.new(0, 6)
+
+local Header = Instance.new("Frame", BaseFrame)
+Header.Size = UDim2.new(1, 0, 0, 45)
+Header.BackgroundColor3 = HEADER_COLOR
+local HeaderCorner = Instance.new("UICorner", Header)
+HeaderCorner.CornerRadius = UDim.new(0, 6)
+
+local Logo = Instance.new("TextLabel", Header)
+Logo.Size = UDim2.new(0, 250, 1, 0)
+Logo.Position = UDim2.new(0, 15, 0, 0)
+Logo.Text = "leah&bry / leahs"
+Logo.TextColor3 = PINK_ACCENT
+Logo.Font = Enum.Font.FredokaOne
+Logo.TextSize = 22
+Logo.TextXAlignment = Enum.TextXAlignment.Left
+Logo.BackgroundTransparency = 1
+
+local BindBtn = Instance.new("TextButton", Header)
+BindBtn.Size = UDim2.new(0, 120, 0, 25)
+BindBtn.Position = UDim2.new(1, -135, 0.5, -12)
+BindBtn.Text = "[ Bind: " .. getgenv().MenuToggleKey.Name .. " ]"
+BindBtn.TextColor3 = PINK_ACCENT
+BindBtn.Font = Enum.Font.SourceSansBold
+BindBtn.TextSize = 13
+BindBtn.BackgroundTransparency = 1
+BindBtn.TextXAlignment = Enum.TextXAlignment.Right
+
+local ContentFrame = Instance.new("Frame", BaseFrame)
+ContentFrame.Size = UDim2.new(1, -20, 1, -110)
+ContentFrame.Position = UDim2.new(0, 10, 0, 100)
+ContentFrame.BackgroundTransparency = 1
+
+local tabs = {}
+local function clearContent()
+    for _, child in ipairs(ContentFrame:GetChildren()) do child:Destroy() end
+end
+
+local function createMatrixSlider(name, min, max, default, posY, callback)
+    local sliderFrame = Instance.new("Frame", ContentFrame)
+    sliderFrame.Size = UDim2.new(1, 0, 0, 40)
+    sliderFrame.Position = UDim2.new(0, 0, 0, posY)
+    sliderFrame.BackgroundTransparency = 1
+
+    local label = Instance.new("TextLabel", sliderFrame)
+    label.Size = UDim2.new(0.4, 0, 1, 0)
+    label.Text = name .. ": " .. tostring(default)
+    label.TextColor3 = SUB_TEXT
+    label.TextSize = 13
+    label.Font = Enum.Font.SourceSansSemibold
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.BackgroundTransparency = 1
+
+    local track = Instance.new("Frame", sliderFrame)
+    track.Size = UDim2.new(0.55, 0, 0, 6)
+    track.Position = UDim2.new(0.42, 0, 0.4, 0)
+    track.BackgroundColor3 = Color3.fromRGB(40, 35, 45)
+    Instance.new("UICorner", track)
+    
+    local fill = Instance.new("Frame", track)
+Instance.new("UICorner", lockBindBtn).CornerRadius = UDim.new(0, 4)
+
+local isBindingLock = false
+lockBindBtn.MouseButton1Click:Connect(function()
+    if not isBindingLock then
+        isBindingLock = true
+        lockBindBtn.Text = "[ Press Key/Mouse... ]"
+        
+        local listenBegan
+        listenBegan = UserInputService.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.Keyboard then
+                FlameConfig.MouseLockKey = input.KeyCode
+                lockBindBtn.Text = "[ " .. input.KeyCode.Name .. " ]"
+                isBindingLock = false
+                listenBegan:Disconnect()
+            elseif input.UserInputType.Name:find("MouseButton") and input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+                FlameConfig.MouseLockKey = input.UserInputType
+                lockBindBtn.Text = "[ " .. input.UserInputType.Name .. " ]"
+                isBindingLock = false
+                listenBegan:Disconnect()
+            end
+        end)
+    end
+end)
+end
+
+tabs.Anti = function()
+    local t1 = createMatrixToggle("Anti Y (Up/Down)", 0, AntiConfig.EnabledY, function(v) AntiConfig.EnabledY = v getgenv().SkyY = v end)
+    createMatrixSlider("Y Amount", -500, 500, AntiConfig.AmountY, 34, function(v) AntiConfig.AmountY = v getgenv().SkyAmountY = v end)
+    
+    local t2 = createMatrixToggle("Anti X (Sideways)", 68, AntiConfig.EnabledX, function(v) AntiConfig.EnabledX = v getgenv().SkyX = v end)
+    createMatrixSlider("X Amount", -500, 500, AntiConfig.AmountX, 102, function(v) AntiConfig.AmountX = v getgenv().SkyAmountX = v end)
+    
+    local resetBtn = Instance.new("TextButton", ContentFrame)
+    resetBtn.Size = UDim2.new(1, 0, 0, 24)
+    resetBtn.Position = UDim2.new(0, 0, 0, 146)
+    resetBtn.BackgroundColor3 = Color3.fromRGB(35, 12, 12)
+    resetBtn.TextColor3 = Color3.fromRGB(255, 80, 80)
+    resetBtn.Font = Enum.Font.Code
+    resetBtn.TextSize = 11
+    resetBtn.Text = "Reset Anti"
+    Instance.new("UICorner", resetBtn).CornerRadius = UDim.new(0, 4)
+    
+    local resetStroke = Instance.new("UIStroke", resetBtn)
+    resetStroke.Color = Color3.fromRGB(100, 30, 30)
+    resetStroke.Thickness = 1
+    
+    resetBtn.MouseButton1Click:Connect(function()
+        AntiConfig.EnabledY = false
+        AntiConfig.EnabledX = false
+        AntiConfig.AmountY = -100
+        AntiConfig.AmountX = -100
+        getgenv().SkyY = false
+        getgenv().SkyX = false
+        getgenv().SkyAmountY = -100
+        getgenv().SkyAmountX = -100
+        clearContent()
+        tabs.Anti()
+    end)
+
+    local antiStatusLbl = Instance.new("TextLabel", ContentFrame)
+    antiStatusLbl.Size = UDim2.new(1, 0, 0, 20)
+    antiStatusLbl.Position = UDim2.new(0, 0, 0, 180)
+    antiStatusLbl.Text = "Anti Status: Active Matrix Channels Listening"
+    antiStatusLbl.TextColor3 = PINK_ACCENT
+    antiStatusLbl.BackgroundTransparency = 1
+    antiStatusLbl.Font = Enum.Font.SourceSansItalic
+    antiStatusLbl.TextSize = 12
+    antiStatusLbl.TextXAlignment = Enum.TextXAlignment.Center
+end
+
+tabs.Resolver = function()
+    createMatrixToggle("Enable Multi-Target Resolver Loop", 10, ResolverConfig.Enabled, function(s) ResolverConfig.Enabled = s end)
+    
+    local infoLbl = Instance.new("TextLabel", ContentFrame)
+    infoLbl.Size = UDim2.new(1, 0, 0, 60)
+    infoLbl.Position = UDim2.new(0, 0, 0, 60)
+    infoLbl.Text = "Active Tracking: Forces anomalous targets to Vector3.new(0,0,0) flat coordinates continuously across your local Render/Network boundary layers."
+    infoLbl.TextColor3 = SUB_TEXT
+    infoLbl.BackgroundTransparency = 1
+    infoLbl.Font = Enum.Font.SourceSans
+    infoLbl.TextSize = 13
+    infoLbl.TextWrapped = true
+    infoLbl.TextXAlignment = Enum.TextXAlignment.Left
+end
+
+-- Navigation Bar Tab Buttons Setup Rendering
+local TabBar = Instance.new("Frame", BaseFrame)
+TabBar.Size = UDim2.new(1, 0, 0, 40)
+TabBar.Position = UDim2.new(0, 0, 0, 50)
+TabBar.BackgroundTransparency = 1
+
+local tabNames = {"FlameLock", "Anti", "Resolver"}
+for i, name in ipairs(tabNames) do
+    local tabBtn = Instance.new("TextButton", TabBar)
+    tabBtn.Size = UDim2.new(0.28, 0, 1, 0)
+    tabBtn.Position = UDim2.new(0.04 + (i-1)*0.32, 0, 0, 0)
+    tabBtn.Text = name
+    tabBtn.TextColor3 = (i == 1) and PINK_ACCENT or SUB_TEXT
+    tabBtn.Font = Enum.Font.SourceSansBold
+    tabBtn.TextSize = 15
+    tabBtn.BackgroundTransparency = 1
+    
+    tabBtn.MouseButton1Click:Connect(function()
+        for _, btn in ipairs(TabBar:GetChildren()) do
+            btn.TextColor3 = SUB_TEXT
+        end
+        tabBtn.TextColor3 = PINK_ACCENT
+        clearContent()
+        tabs[name]()
+    end)
+end
+
+tabs.FlameLock()
+
+local Footer = Instance.new("TextLabel", BaseFrame)
+Footer.Size = UDim2.new(1, -30, 0, 20)
+Footer.Position = UDim2.new(0, 15, 1, -25)
+Footer.Text = "Keybind listens globally while script stays active"
+Footer.TextColor3 = Color3.fromRGB(110, 95, 110)
+Footer.BackgroundTransparency = 1
+Footer.Font = Enum.Font.SourceSansItalic
+Footer.TextSize = 12
+Footer.TextXAlignment = Enum.TextXAlignment.Left
+
+-- ==================== DYNAMIC BINDING ACTION LOGIC ====================
+BindBtn.MouseButton1Click:Connect(function()
+    if not isBinding then
+        isBinding = true
+        BindBtn.Text = "[ Press Any Key... ]"
+    end
+end)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if isBinding then
+        if input.UserInputType == Enum.UserInputType.Keyboard then
+            getgenv().MenuToggleKey = input.KeyCode
+            isBinding = false
+            BindBtn.Text = "[ Bind: " .. input.KeyCode.Name .. " ]"
+        end
+        return
+    end
+
+    if input.KeyCode == getgenv().MenuToggleKey and not processed then
+        uiVisible = not uiVisible
+        BaseFrame.Visible = uiVisible
+    end
+end)
