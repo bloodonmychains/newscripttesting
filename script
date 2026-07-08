@@ -19,8 +19,7 @@ local FlameConfig = {
     LeftOffset = 2.34,
     UpOffset = -10.53,
     HitPart = "HumanoidRootPart",
-    -- Pre-configured to Mouse Button 4 (Side Mouse Button). Change to MouseButton5 if preferred!
-    MouseLockKey = Enum.UserInputType.MouseButton4, 
+    MouseLockKey = Enum.UserInputType.MouseButton2, -- Right-Click default
 }
 
 local AntiConfig = {
@@ -42,7 +41,7 @@ local uiVisible = true
 local isBinding = false
 local resolverConnection = nil
 
--- Target acquisition scanner with KO / Dead Body protection check
+-- Target acquisition scanner
 local function getClosestPlayerToMouse()
     local closestPlayer = nil
     local shortestDistance = math.huge
@@ -52,14 +51,10 @@ local function getClosestPlayerToMouse()
         if player ~= LocalPlayer and player.Character then
             local targetPart = player.Character:FindFirstChild(FlameConfig.HitPart)
             local humanoid = player.Character:FindFirstChildOfClass("Humanoid")
-            
-            -- INTEGRATED KO CHECK: Scans the target's BodyEffects folder
             local bodyEffects = player.Character:FindFirstChild("BodyEffects")
             local isKO = bodyEffects and (bodyEffects:FindFirstChild("KO") and bodyEffects.KO.Value == true)
-            local isDead = bodyEffects and (bodyEffects:FindFirstChild("Dead") and bodyEffects.Dead.Value == true)
 
-            -- Completely bypasses players that are dead or knocked out
-            if targetPart and humanoid and humanoid.Health > 0 and not isKO and not isDead then
+            if targetPart and humanoid and humanoid.Health > 0 and not isKO then
                 local screenPos, onScreen = Camera:WorldToViewportPoint(targetPart.Position)
                 
                 if onScreen then
@@ -86,6 +81,7 @@ local function startResolver()
                     local hrp = v.Character.HumanoidRootPart
                     local velocity = hrp.Velocity
                     
+                    -- Your exact velocity and assembly linear flattening limits
                     if velocity.Magnitude > 50 or math.abs(velocity.Y) > 30 then
                         hrp.Velocity = Vector3.new(0, 0, 0)
                         hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
@@ -101,13 +97,10 @@ end
 startResolver()
 
 -- ==================== CORE SCRIPT ENGINE RUNNERS ====================
--- FIXED: Replaced unsafe mousemoverel commands with clean Camera CFrame tracking vectors
 RunService.RenderStepped:Connect(function()
     if trackingTarget and trackingTarget.Character then
         local flameTargetPart = trackingTarget.Character:FindFirstChild(FlameConfig.HitPart)
         local humanoid = trackingTarget.Character:FindFirstChildOfClass("Humanoid")
-        
-        -- Real-time validation: Instantly drops tracking lock if target gets KO'd mid-fight
         local bodyEffects = trackingTarget.Character:FindFirstChild("BodyEffects")
         local isKO = bodyEffects and (bodyEffects:FindFirstChild("KO") and bodyEffects.KO.Value == true)
         
@@ -118,12 +111,20 @@ RunService.RenderStepped:Connect(function()
         end
         
         if FlameConfig.MasterLock and FlameConfig.LockActive and flameTargetPart.Parent then
+            -- Note: Target velocity is already flattened globally by the active resolver loop above
             local tPos = flameTargetPart.Position + (flameTargetPart.Velocity * FlameConfig.Prediction)
             local offset = (Camera.CFrame.RightVector * FlameConfig.LeftOffset) + Vector3.new(0, FlameConfig.UpOffset, 0)
+            local fScreen, onScreen = Camera:WorldToViewportPoint(tPos + offset)
             
-            -- Smooth CFrame Matrix Interpolation Math
-            local targetCFrame = CFrame.new(Camera.CFrame.Position, tPos + offset)
-            Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, (1 - FlameConfig.Smoothness))
+            if onScreen then
+                local mPos = UserInputService:GetMouseLocation()
+                pcall(function()
+                    mousemoverel(
+                        (fScreen.X - mPos.X) * FlameConfig.Smoothness, 
+                        (fScreen.Y - mPos.Y) * FlameConfig.Smoothness
+                    )
+                end)
+            end
         end
     end
 end)
@@ -144,7 +145,6 @@ RunService.Heartbeat:Connect(function()
     end
 end)
 
--- Multi-Input Mapping Helper (Supports both KeyCode and MouseButton input channels)
 local function isLockInput(input)
     local trigger = FlameConfig.MouseLockKey
     if typeof(trigger) == "EnumItem" then
@@ -252,39 +252,143 @@ local function createMatrixSlider(name, min, max, default, posY, callback)
     Instance.new("UICorner", track)
     
     local fill = Instance.new("Frame", track)
-Instance.new("UICorner", lockBindBtn).CornerRadius = UDim.new(0, 4)
+    fill.Size = UDim2.new((default - min)/(max - min), 0, 1, 0)
+    fill.BackgroundColor3 = PINK_ACCENT
+    Instance.new("UICorner", fill)
+    
+    local button = Instance.new("TextButton", track)
+    button.Size = UDim2.new(1, 0, 1, 0)
+    button.BackgroundTransparency = 1
+    button.Text = ""
 
-local isBindingLock = false
-lockBindBtn.MouseButton1Click:Connect(function()
-    if not isBindingLock then
-        isBindingLock = true
-        lockBindBtn.Text = "[ Press Key/Mouse... ]"
+    local function updateInput()
+        local mousePos = UserInputService:GetMouseLocation().X
+        local trackPos = track.AbsolutePosition.X
+        local trackWidth = track.AbsoluteSize.X
+        local percentage = math.clamp((mousePos - trackPos) / trackWidth, 0, 1)
         
-        local listenBegan
-        listenBegan = UserInputService.InputBegan:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.Keyboard then
-                FlameConfig.MouseLockKey = input.KeyCode
-                lockBindBtn.Text = "[ " .. input.KeyCode.Name .. " ]"
-                isBindingLock = false
-                listenBegan:Disconnect()
-            elseif input.UserInputType.Name:find("MouseButton") and input.UserInputType ~= Enum.UserInputType.MouseButton1 then
-                FlameConfig.MouseLockKey = input.UserInputType
-                lockBindBtn.Text = "[ " .. input.UserInputType.Name .. " ]"
-                isBindingLock = false
-                listenBegan:Disconnect()
-            end
-        end)
+        local rawValue = min + (percentage * (max - min))
+        local value = (max <= 5) and math.floor(rawValue * 1000) / 1000 or math.floor(rawValue)
+        
+        fill.Size = UDim2.new(percentage, 0, 1, 0)
+        label.Text = name .. ": " .. tostring(value)
+        callback(value)
     end
-end)
+
+    local dragging = false
+    button.MouseButton1Down:Connect(function() dragging = true end)
+
+    UserInputService.InputChanged:Connect(function(inp) 
+        if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then 
+            updateInput() 
+        end 
+    end)
+
+    UserInputService.InputEnded:Connect(function(inp) 
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then 
+            dragging = false 
+        end 
+    end)
+end
+
+local function createMatrixToggle(text, posY, default, callback)
+    local toggleFrame = Instance.new("Frame", ContentFrame)
+    toggleFrame.Size = UDim2.new(1, 0, 0, 35)
+    toggleFrame.Position = UDim2.new(0, 0, 0, posY)
+    toggleFrame.BackgroundTransparency = 1
+
+    local label = Instance.new("TextLabel", toggleFrame)
+    label.Size = UDim2.new(0.5, 0, 1, 0)
+    label.Text = text
+    label.TextColor3 = TEXT_COLOR
+    label.TextSize = 14
+    label.Font = Enum.Font.SourceSansBold
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.BackgroundTransparency = 1
+
+    local btn = Instance.new("TextButton", toggleFrame)
+    btn.Size = UDim2.new(0, 80, 0, 26)
+    btn.Position = UDim2.new(0.82, 0, 0.1, 0)
+    btn.Text = default and "ON" or "OFF"
+    btn.TextColor3 = TEXT_COLOR
+    btn.BackgroundColor3 = default and PINK_ACCENT or Color3.fromRGB(45, 40, 50)
+    btn.Font = Enum.Font.SourceSansBold
+    btn.TextSize = 12
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
+
+    local state = default
+    btn.MouseButton1Click:Connect(function()
+        state = not state
+        btn.Text = state and "ON" or "OFF"
+        btn.BackgroundColor3 = state and PINK_ACCENT or Color3.fromRGB(45, 40, 50)
+        callback(state)
+    end)
+    return btn, label
+end
+
+-- ==================== TAB NAVIGATION DEFINITIONS ====================
+tabs.FlameLock = function()
+    createMatrixToggle("Master Aim Lock Enabled", 10, FlameConfig.MasterLock, function(s) FlameConfig.MasterLock = s end)
+    createMatrixSlider("Target Lock Smoothness", 0, 1, FlameConfig.Smoothness, 55, function(v) FlameConfig.Smoothness = v end)
+    createMatrixSlider("Latency Prediction Amount", 0, 1, FlameConfig.Prediction, 105, function(v) FlameConfig.Prediction = v end)
+
+    local lockBindFrame = Instance.new("Frame", ContentFrame)
+    lockBindFrame.Size = UDim2.new(1, 0, 0, 35)
+    lockBindFrame.Position = UDim2.new(0, 0, 0, 155)
+    lockBindFrame.BackgroundTransparency = 1
+
+    local lockLabel = Instance.new("TextLabel", lockBindFrame)
+    lockLabel.Size = UDim2.new(0.5, 0, 1, 0)
+    lockLabel.Text = "Camlock Keybind"
+    lockLabel.TextColor3 = TEXT_COLOR
+    lockLabel.TextSize = 14
+    lockLabel.Font = Enum.Font.SourceSansBold
+    lockLabel.TextXAlignment = Enum.TextXAlignment.Left
+    lockLabel.BackgroundTransparency = 1
+
+    local lockBindBtn = Instance.new("TextButton", lockBindFrame)
+    lockBindBtn.Size = UDim2.new(0, 120, 0, 26)
+    lockBindBtn.Position = UDim2.new(0.74, 0, 0.1, 0)
+
+    local activeKeyName = typeof(FlameConfig.MouseLockKey) == "EnumItem" and FlameConfig.MouseLockKey.Name or tostring(FlameConfig.MouseLockKey)
+    lockBindBtn.Text = "[ " .. activeKeyName .. " ]"
+    lockBindBtn.TextColor3 = TEXT_COLOR
+    lockBindBtn.BackgroundColor3 = Color3.fromRGB(45, 40, 50)
+    lockBindBtn.Font = Enum.Font.SourceSansBold
+    lockBindBtn.TextSize = 12
+    Instance.new("UICorner", lockBindBtn).CornerRadius = UDim.new(0, 4)
+
+    local isBindingLock = false
+    lockBindBtn.MouseButton1Click:Connect(function()
+        if not isBindingLock then
+            isBindingLock = true
+            lockBindBtn.Text = "[ Press Key/Mouse... ]"
+            local listenBegan
+            listenBegan = UserInputService.InputBegan:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.Keyboard then
+                    FlameConfig.MouseLockKey = input.KeyCode
+                    lockBindBtn.Text = "[ " .. input.KeyCode.Name .. " ]"
+                    isBindingLock = false
+                    listenBegan:Disconnect()
+                elseif input.UserInputType.Name:find("MouseButton") and input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+                    FlameConfig.MouseLockKey = input.UserInputType
+                    lockBindBtn.Text = "[ " .. input.UserInputType.Name .. " ]"
+                    isBindingLock = false
+                    listenBegan:Disconnect()
+                end
+            end)
+        end
+    end)
 end
 
 tabs.Anti = function()
+    -- Your explicit MakeToggleRow & MakeAmountRow bindings mapped precisely line-by-line
     local t1 = createMatrixToggle("Anti Y (Up/Down)", 0, AntiConfig.EnabledY, function(v) AntiConfig.EnabledY = v getgenv().SkyY = v end)
     createMatrixSlider("Y Amount", -500, 500, AntiConfig.AmountY, 34, function(v) AntiConfig.AmountY = v getgenv().SkyAmountY = v end)
-    
     local t2 = createMatrixToggle("Anti X (Sideways)", 68, AntiConfig.EnabledX, function(v) AntiConfig.EnabledX = v getgenv().SkyX = v end)
     createMatrixSlider("X Amount", -500, 500, AntiConfig.AmountX, 102, function(v) AntiConfig.AmountX = v getgenv().SkyAmountX = v end)
-    
+
+    -- Your explicit custom Reset Anti Button and UIStroke parameters
     local resetBtn = Instance.new("TextButton", ContentFrame)
     resetBtn.Size = UDim2.new(1, 0, 0, 24)
     resetBtn.Position = UDim2.new(0, 0, 0, 146)
@@ -294,11 +398,11 @@ tabs.Anti = function()
     resetBtn.TextSize = 11
     resetBtn.Text = "Reset Anti"
     Instance.new("UICorner", resetBtn).CornerRadius = UDim.new(0, 4)
-    
+
     local resetStroke = Instance.new("UIStroke", resetBtn)
     resetStroke.Color = Color3.fromRGB(100, 30, 30)
     resetStroke.Thickness = 1
-    
+
     resetBtn.MouseButton1Click:Connect(function()
         AntiConfig.EnabledY = false
         AntiConfig.EnabledX = false
@@ -309,7 +413,7 @@ tabs.Anti = function()
         getgenv().SkyAmountY = -100
         getgenv().SkyAmountX = -100
         clearContent()
-        tabs.Anti()
+        tabs.Anti() -- Reload tab layout visually to refresh UI toggles back to OFF status
     end)
 
     local antiStatusLbl = Instance.new("TextLabel", ContentFrame)
@@ -354,7 +458,7 @@ for i, name in ipairs(tabNames) do
     tabBtn.Font = Enum.Font.SourceSansBold
     tabBtn.TextSize = 15
     tabBtn.BackgroundTransparency = 1
-    
+
     tabBtn.MouseButton1Click:Connect(function()
         for _, btn in ipairs(TabBar:GetChildren()) do
             btn.TextColor3 = SUB_TEXT
